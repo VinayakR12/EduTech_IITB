@@ -1,0 +1,51 @@
+preprocessing for the
+PSY 
+Result:
+Correct = 1
+incorrect =0 
+empty/Skip = NA
+
+Difficulty encoding (Easy → 0, Medium → 1, Difficult → 2)
+
+EEG
+Fill Missing Values Per Participant	
+Grouped by Participant_ID and filled missing EEG features using that participant’s median → preserves per-participant distribution.	
+groupby("Participant_ID")[numeric_cols].transform(fill_groupwise_median)
+
+Global Fallback	
+If a participant has all NaNs for a feature, we fill with global median to avoid dropping rows.	fillna(eeg_df[numeric_cols].median())
+
+IVT
+Step	Purpose
+int → float	Consistency for ML numeric input
+Null → per-participant mean	Prevents leakage, preserves participant-specific distributions
+Clip outliers	Stabilizes model training
+Sample preservation	Required for alignment with PSY labels
+
+
+you have done so far
+Data Aggregation per Question
+Used PSY.csv timestamps (routineStart, routineEnd) to slice each modality (EEG, Eye, IVT, GSR, TIVA) for each participant and question.
+Computed summary statistics (mean, std, ratios, etc.) to get one row per question.
+Resulting in a merged dataset: one record per question per participant.
+
+Missing Value Handling
+Filled NaNs in EEG, IVT, Eye, GSR, TIVA features using groupwise median/mean or fallback to global median.
+Result: all features numeric, NaNs only remain in the target (Result).
+
+Label Encoding
+verdict column from PSY encoded as:
+Correct → 1
+Incorrect → 0
+
+Missing/skipped → NaN (about 137 samples).
+Merged Dataset
+Merged all modality features with PSY data using Key + Participant_ID.
+Dataset shape: (1572, 57) columns.
+
+Class distribution:
+Correct = 1103 (70.2%)
+Incorrect = 332 (21.1%)
+Skipped = 137 (8.7%)
+
+✅ So far, preprocessing and feature engineering is complete and ready for modeling.

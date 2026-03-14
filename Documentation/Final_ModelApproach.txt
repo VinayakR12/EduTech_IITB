@@ -1,0 +1,266 @@
+Nice — I’ll walk you through everything in plain, simple language: why we chose each feature, what each feature means, real-world use-cases, and a **step-by-step** plan to build the **three** models you asked for (baseline ML, time-series, and multimodal fusion). I’ll also tell you which features matter most for each model and practical tips for training, validating, and interpreting the results.
+
+---
+
+# Overview — what we’re doing and why
+
+You have a mental-rotation task where each *trial* (question) is the unit of analysis. For each trial we gather data from:
+
+* PSY (task metadata and ground truth),
+* EEG (brain signals),
+* Eye tracking (EYE + IVT),
+* GSR (skin conductance),
+* TIVA (facial/emotional metrics).
+
+Goal: predict whether the participant answered the trial correctly (binary classification) and analyze *why* — which signals best predict correctness.
+
+You produce a single row per question with aggregated features extracted from the modality data between `routineStart` and `routineEnd`. That’s the tabular dataset the baseline models use. The time-series model can use the raw/sequence data inside that window.
+
+---
+
+# Use cases (who cares and why)
+
+* **Adaptive tutoring**: predict mistakes *before* the answer, give hints dynamically.
+* **Cognitive research**: learn how attention, stress, and brain rhythms relate to spatial reasoning.
+* **Usability / UX** testing for interfaces that rely on spatial tasks.
+* **Fatigue / workload monitoring** in training or safety-critical tasks.
+* **Personalized learning**: find participants who need more practice or a different strategy.
+
+---
+
+# The final features — plain explanation & why each matters
+
+I’ll group features by modality and explain them in simple terms.
+
+## Task / metadata (essential)
+
+* **Key** — unique ID of the question; links rows across files.
+* **Category**, **QuestionNumber**, **Difficulty** — help the model know how hard a question is (obviously related to success).
+* **ResponseTime**, **routineStart**, **routineEnd**, **Start\_ms/End\_ms**, **Duration** — timing info. Response time and duration tell how long they spent; longer or shorter times often correlate with mistakes or guessing.
+* **verdict / Result** — target label: Correct (1) / Incorrect (0).
+* **Participant\_ID** — to track individual differences and to use in group-based splitting to avoid leakage.
+
+## EEG (brain rhythms — cognition & attention)
+
+* **eeg\_mean\_delta / theta / alpha / beta / gamma**: average power in frequency bands.
+
+  * **Why:** Different bands relate to different brain states. For example, *theta* often increases during memory/effortful processing; *beta* and *alpha* relate to attention and arousal.
+* **eeg\_std\_theta / eeg\_std\_alpha / eeg\_std\_beta**: variability of those bands during the trial.
+
+  * **Why:** Rapid variability can mean fluctuating attention or noise; stability may indicate focused processing.
+* **eeg\_beta\_alpha\_ratio / eeg\_theta\_beta\_ratio**:
+
+  * **Why:** Ratios are compact indicators of cognitive state (e.g., high beta/alpha → greater focused attention).
+
+**Best for:** models that care about *internal cognitive state* (especially EEG-heavy or deep time-series models).
+
+## Eye tracking (EYE + IVT)
+
+* **eye\_mean\_pupil**: average pupil size.
+
+  * **Why:** Pupil dilation ↔ cognitive effort / arousal.
+* **eye\_fixation\_count**: number of recorded samples or detected fixations in the trial.
+
+  * **Why:** More fixations or longer fixations can suggest more careful visual processing or difficulty.
+* **eye\_gaze\_dispersion**: spread of gaze positions (how much they scan).
+
+  * **Why:** Focused gaze (low dispersion) vs scanning (high dispersion) reveals strategy.
+* **eye\_blink\_count**: amount of blinks (derived from pupil missing values or dedicated event).
+
+  * **Why:** High blink rate → fatigue or low attention.
+
+**IVT features (micro eye dynamics)**:
+
+* **ivt\_mean\_fix\_dur**, **ivt\_mean\_sac\_amp**, **ivt\_fixation\_count**, **ivt\_saccade\_count**:
+
+  * **Why:** Fixation duration = depth of processing; saccades = how they move between regions. These capture reading/scanning strategy.
+
+**Best for:** models detecting *visual strategy* and momentary attention.
+
+## GSR (skin conductance — physiology, arousal)
+
+* **gsr\_mean / gsr\_max / gsr\_std**:
+
+  * **Why:** Baseline arousal (mean), peaks (stressful events), variability (emotional reactivity).
+* **gsr\_peak\_count**:
+
+  * **Why:** Number of phasic responses within a trial — sudden stress spikes.
+
+**Best for:** capturing *arousal / stress* not visible in face or eye alone.
+
+## TIVA (facial/emotion features)
+
+* For key emotions and metrics (Anger, Contempt, Disgust, Fear, Joy, Sadness, Surprise, Engagement, Valence, Confusion, Neutral, Attention, BlinkRate) we store:
+
+  * **tiva\_mean\_<feature>** and **tiva\_max\_<feature>**
+  * **Why:** Average emotional state during the trial (mean) and the strongest emotion moment (max). Engagement and attention are especially useful for task focus; confusion can directly relate to likelihood of incorrect answers.
+
+**Best for:** emotional / expressive cues that augment EEG/Eye/GSR.
+
+---
+
+# Which features matter for *each* model (summary)
+
+* **Baseline tabular models (RandomForest / XGBoost)**
+  Use: aggregated features (the full list above).
+  Most useful: Difficulty, ResponseTime, EEG ratios, eye\_mean\_pupil, ivt\_mean\_fix\_dur, gsr\_peak\_count, tiva\_mean\_confusion/engagement.
+  Why: Tabular models love compact, summary features. They’re fast and interpretable (feature importances).
+
+* **Time-series models (LSTM / Transformer)**
+  Use: raw or downsampled time series windows (EEG channels, pupil over time, GSR trace, TIVA time series).
+  Most useful: full EEG sequences (per channel), pupil time course, GSR trace.
+  Why: These models can detect temporal patterns (e.g., a stress spike *right before* the answer, or a distinctive EEG oscillation pattern over the 5-20s trial).
+
+* **Multimodal fusion (attention-based networks)**
+  Use: per-modality encoders (e.g., CNN/LSTM for EEG, small LSTM/MLP for eye, MLP for GSR/TIVA) + attention fusion.
+  Most useful: same as above — but the model learns which modality to trust for each sample.
+  Why: Attention lets the model weigh EEG more for some trials, eye data more for others, etc.
+
+---
+
+# Step-by-step plan to build the three models (very practical, simple steps)
+
+## Common preliminary steps (do this once)
+
+1. **Clean & sync timestamps**: ensure each modality is aligned to `Start_ms`/`End_ms` from PSY for each trial.
+2. **Produce per-trial aggregated files** (preprocessing step) — one row per trial with the summary features you listed. Save these files (PSY\_all\_participants.csv, EEG\_all\_participants.csv, etc. — preproc outputs).
+3. **Split data**: use *grouped* splits by `Participant_ID` to avoid leakage (e.g., GroupKFold). Typical split: 70% participants train, 15% val, 15% test (or k-fold with groups).
+4. **Basic preprocessing**: fill missing values (median or special flag), standardize numeric features (z-score) for models that need scaling (XGBoost & RF don’t require scaling but deep nets do).
+5. **Handle class imbalance**: if many more correct than incorrect, use class weights, or oversample with SMOTE on the training set only.
+
+---
+
+## Model A — Baseline tabular (Random Forest + XGBoost)
+
+**Why start here:** quick to train, robust, interpretable.
+
+**Input:** final per-trial row (aggregated features).
+
+**Steps:**
+
+1. Pick features (all aggregated features). Optionally do feature selection (mutual\_info, tree-based importance).
+2. Split train/val/test grouped by participant.
+3. Train baseline models:
+
+   * RandomForestClassifier(n\_estimators=200, min\_samples\_leaf=3)
+   * XGBoost with early stopping (learning\_rate=0.05, n\_estimators=500, max\_depth=6, scale\_pos\_weight set if imbalance)
+4. Evaluate with accuracy, F1, ROC-AUC, confusion matrix.
+5. Interpret with SHAP or feature importance: shows which features most influence predictions (great for a paper/report).
+
+**Expected result:** Good baseline performance; you’ll see which features matter most (likely EEG ratios, difficulty, pupil, engagement).
+
+---
+
+## Model B — Time-series sequence model (LSTM or Transformer)
+
+**Why:** detects temporal patterns inside the trial (e.g., rising stress, short EEG bursts).
+
+**Input:** time series for each trial (shape: time\_steps × channels). You may have to:
+
+* Downsample signals to reasonable frequency (e.g., EEG originally is high freq — maybe compute per-10ms or per-50ms frames).
+* Normalize per participant or per channel.
+
+**Architecture options:**
+
+* Simple: per-trial LSTM (1–2 layers × 64–128 units) → dense → sigmoid.
+* Transformer: small encoder with multi-head attention (d\_model 64, 2 layers, 4 heads) → pool → dense → sigmoid.
+
+**Steps:**
+
+1. Create sequences: for each trial, extract synchronized windows of EEG channels (and optionally pupil, GSR, TIVA sequence).
+2. Option A: train using only EEG sequences (easier). Option B: multi-input model (EEG sequence + other sequences).
+3. Train with class weights or balanced batches. Use early stopping on validation loss / AUC.
+4. Evaluate on grouped test set.
+
+**Caveats:** needs more data and compute. If you only have \~1500 trials across 38 participants, LSTM will work but more data improves generalization. You can augment by sliding windows or small shifts (careful not to leak labels).
+
+**Expected result:** Can outperform baselines if temporal patterns exist—often complementary.
+
+---
+
+## Model C — Multimodal fusion with attention
+
+**Why:** combines the strengths of baselines and time-series and learns to weigh modalities.
+
+**High-level architecture:**
+
+* Per-modality encoder:
+
+  * EEG encoder: small CNN or LSTM or Transformer (for sequences) → produces embedding vector.
+  * Eye encoder: small LSTM or MLP of aggregated features → embedding.
+  * GSR / TIVA encoders: small MLPs on aggregated or sequential inputs.
+* **Fusion**:
+
+  * Concatenate embeddings and feed into an attention layer that computes weighted sum → classifier.
+  * Or use cross-modal attention (advanced) where EEG attends to TIVA embeddings etc.
+* Final dense → sigmoid.
+
+**Training & validation:** same group splits, plus possibly modality dropout (randomly drop a modality during training to make model robust).
+
+**Why it helps:** the model can trust EEG for some trials and TIVA for others; attention makes the fusion adaptive.
+
+**Expected result:** best performance if trained well, but more complex to implement and tune.
+
+---
+
+# Evaluation & validation (how to know your model is good)
+
+* **Metrics:** accuracy, precision, recall, F1, ROC-AUC. Use F1 if classes imbalanced.
+* **Confusion matrix**: shows false positives/negatives (important for tutoring: false negative = failing to detect that user will answer incorrectly).
+* **Group cross-validation**: GroupKFold by Participant\_ID to make sure model generalizes to new people.
+* **Calibration**: check predicted probabilities vs actual — useful for decision thresholds.
+* **Ablation studies**: train models with one modality removed to estimate each modality’s contribution.
+* **Explainability**: SHAP for tree models, attention weights for deep models.
+
+---
+
+# Practical tips & preprocessing reminders (in simple language)
+
+1. **Do not leak information**: use PSY timestamps strictly to slice sensor data; do not use future trials’ data for earlier ones.
+2. **Missing data**: if a modality is missing in a trial, keep the trial but mark modality features as NaN and handle in modeling (imputation or modality mask).
+3. **EEG cleaning**: if possible, apply bandpass filter (1–45 Hz) and remove noisy segments; if not, aggregated band measures still help.
+4. **Scaling**: Standardize numeric features (z-score) for neural nets; tree models don’t require scaling.
+5. **Balanced metrics**: if your dataset has many more correct trials, use F1 and class weights.
+6. **Per-participant normalization**: EEG baseline differs by person — consider subtracting each participant’s resting baseline mean from trial features.
+7. **Train/test split**: always split by participants, not by trials, to avoid optimistic results.
+
+---
+
+# What to expect in results (roughly)
+
+* **Baseline RF/XGBoost:** fast; interpretable; reasonable accuracy (depends on data quality; often 60–85% if signals are informative).
+* **Time-series (LSTM/Transformer):** better at catching temporal cues; may improve results for participants with strong temporal signatures, but require careful regularization.
+* **Multimodal fusion with attention:** potentially best performance and robustness — but requires more tuning and compute.
+
+---
+
+# Example simple workflow (one-page)
+
+1. Preprocess: align timestamps, slice data per trial, save aggregated features (tabular) and optionally raw windows (for seq models).
+2. Baseline: train RF and XGBoost on aggregated features; get feature importance.
+3. Time Series: prepare sequences and train LSTM or small Transformer on EEG/pupil/GSR sequences.
+4. Fusion: build per-modality encoders + attention fusion; evaluate.
+5. Interpret: SHAP for tabular; attention plots and per-trial visualizations for deep models.
+6. Report: show metrics, important features, modality ablation results, and example trials (true/false positives).
+
+---
+
+# Quick checklist you can follow tomorrow
+
+* [ ] Make final per-trial CSV with columns you listed (one row per unique Key).
+* [ ] Confirm class balance and participant counts.
+* [ ] Implement GroupKFold by Participant\_ID.
+* [ ] Train RF / XGBoost baseline; get feature importances & SHAP summary.
+* [ ] If baseline performance is low, try:
+
+  * include more EEG features (channel-level) or per-channel ratios,
+  * do per-participant baseline subtraction,
+  * or try sequence models.
+* [ ] Run ablation tests: remove EEG, remove eyes, remove GSR, remove TIVA, compare.
+
+---
+
+If you want, I can:
+
+* produce a short **notebook outline** with exact code blocks for Baseline + Time-series + Fusion,
+* or produce a **one-page visual flowchart** of data → preprocessing → models → evaluation for a presentation.
